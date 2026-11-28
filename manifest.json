@@ -4,7 +4,7 @@
   "CodePath": "LastWaveStreamDeck.exe",
   "Category": "LastWave Desktop",
   "CategoryIcon": "images/pluginIcon",
-  "Description": "Steuert LastWave Desktop exklusiv über Windows SMTC und WASAPI.",
+  "Description": "Steuert LastWave Desktop exklusiv über Windows SMTC und WASAPI mit dynamischem Multi-Button-Albumcover und automatischem Kontrast.",
   "Name": "LastWave Desktop",
   "Icon": "images/pluginIcon",
   "Version": "1.0.0.0",
@@ -21,27 +21,16 @@
     {
       "UUID": "com.lastwave.streamdeck.playpause",
       "Name": "Play / Pause",
-      "Tooltip": "Play/Pause umschalten mit eigenen Stream-Deck-Icons (Bibliothek) oder Albumcover-Overlay inkl. Songtitel und Spielzeit (vergangen/gesamt).",
+      "Tooltip": "Play/Pause umschalten. Mehrere Play-Buttons kombinieren sich automatisch, das Albumcover spannt sich über benachbarte Plugin-Tasten und Titel sowie Spielzeit erweitern sich dynamisch.",
       "Icon": "images/actionIcon",
-      "PropertyInspectorPath": "PropertyInspector/PlayPause.html",
       "Controllers": [
         "Keypad"
       ],
       "SupportedInMultiActions": true,
       "States": [
         {
-          "Image": "images/playIcon",
-          "Name": "Play",
-          "ShowTitle": true,
-          "TitleAlignment": "bottom",
-          "FontSize": 9
-        },
-        {
-          "Image": "images/pauseIcon",
-          "Name": "Pause",
-          "ShowTitle": true,
-          "TitleAlignment": "bottom",
-          "FontSize": 9
+          "Image": "images/actionIcon",
+          "ShowTitle": false
         }
       ]
     },
@@ -57,7 +46,7 @@
       "States": [
         {
           "Image": "images/actionIcon",
-          "TitleAlignment": "middle"
+          "ShowTitle": false
         }
       ]
     },
@@ -73,7 +62,7 @@
       "States": [
         {
           "Image": "images/actionIcon",
-          "TitleAlignment": "middle"
+          "ShowTitle": false
         }
       ]
     },
@@ -89,7 +78,7 @@
       "States": [
         {
           "Image": "images/actionIcon",
-          "TitleAlignment": "middle"
+          "ShowTitle": false
         }
       ]
     },
@@ -105,7 +94,7 @@
       "States": [
         {
           "Image": "images/actionIcon",
-          "TitleAlignment": "middle"
+          "ShowTitle": false
         }
       ]
     },
@@ -121,7 +110,7 @@
       "States": [
         {
           "Image": "images/actionIcon",
-          "TitleAlignment": "middle"
+          "ShowTitle": false
         }
       ]
     }

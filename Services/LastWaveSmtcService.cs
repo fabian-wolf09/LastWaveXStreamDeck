@@ -8,6 +8,7 @@ namespace LastWaveStreamDeck.Services;
 public sealed record LastWavePlaybackState(
     bool IsRunning,
     bool IsPlaying,
+    bool HasActiveMedia,
     string Title,
     string Artist,
     string? CoverDataUri,
@@ -17,7 +18,7 @@ public sealed record LastWavePlaybackState(
     bool HasTimeline)
 {
     public static LastWavePlaybackState Offline { get; } =
-        new(false, false, string.Empty, string.Empty, null, null, TimeSpan.Zero, TimeSpan.Zero, false);
+        new(false, false, false, string.Empty, string.Empty, null, null, TimeSpan.Zero, TimeSpan.Zero, false);
 }
 
 public sealed class LastWaveSmtcService
@@ -127,25 +128,39 @@ public sealed class LastWaveSmtcService
         try
         {
             var playbackInfo = session.GetPlaybackInfo();
-            var isPlaying = playbackInfo?.PlaybackStatus ==
+            var playbackStatus = playbackInfo?.PlaybackStatus ??
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed;
+
+            var isPlaying = playbackStatus ==
                 GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
+            var isStoppedOrClosed = playbackStatus is
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed or
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped;
 
             var mediaProperties = await session.TryGetMediaPropertiesAsync();
             var title = mediaProperties?.Title?.Trim() ?? string.Empty;
             var artist = mediaProperties?.Artist?.Trim() ?? string.Empty;
 
-            var cachedCover = await GetOrLoadCoverAsync(title, artist, mediaProperties?.Thumbnail)
-                .ConfigureAwait(false);
+            var cachedCover = isStoppedOrClosed
+                ? null
+                : await GetOrLoadCoverAsync(title, artist, mediaProperties?.Thumbnail).ConfigureAwait(false);
 
-            var (elapsed, duration, hasTimeline) = ReadTimeline(session, isPlaying);
+            var (elapsed, duration, hasTimeline) = isStoppedOrClosed
+                ? (TimeSpan.Zero, TimeSpan.Zero, false)
+                : ReadTimeline(session, isPlaying);
+
+            var hasActiveMedia = !isStoppedOrClosed &&
+                (isPlaying || !string.IsNullOrEmpty(title) || cachedCover is not null);
 
             return new LastWavePlaybackState(
                 IsRunning: true,
                 IsPlaying: isPlaying,
-                Title: title,
-                Artist: artist,
-                CoverDataUri: cachedCover?.DataUri,
-                CoverBytes: cachedCover?.Bytes,
+                HasActiveMedia: hasActiveMedia,
+                Title: hasActiveMedia ? title : string.Empty,
+                Artist: hasActiveMedia ? artist : string.Empty,
+                CoverDataUri: hasActiveMedia ? cachedCover?.DataUri : null,
+                CoverBytes: hasActiveMedia ? cachedCover?.Bytes : null,
                 Elapsed: elapsed,
                 Duration: duration,
                 HasTimeline: hasTimeline);
