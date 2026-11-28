@@ -21,8 +21,9 @@
     {
       "UUID": "com.lastwave.streamdeck.playpause",
       "Name": "Play / Pause",
-      "Tooltip": "Play/Pause umschalten und aktuelles Albumcover sowie Songtitel aus LastWave Desktop anzeigen.",
+      "Tooltip": "Play/Pause umschalten und Albumcover mit eigenem Play-/Pause-Icon, Songtitel und Spielzeit (vergangen/gesamt) anzeigen.",
       "Icon": "images/actionIcon",
+      "PropertyInspectorPath": "PropertyInspector/PlayPause.html",
       "Controllers": [
         "Keypad"
       ],
@@ -30,6 +31,7 @@
       "States": [
         {
           "Image": "images/actionIcon",
+          "ShowTitle": false,
           "TitleAlignment": "bottom",
           "FontSize": 10
         }

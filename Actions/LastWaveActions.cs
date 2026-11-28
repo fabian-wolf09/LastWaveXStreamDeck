@@ -1,23 +1,48 @@
 using BarRaider.SdTools;
 using LastWaveStreamDeck.Services;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace LastWaveStreamDeck.Actions;
 
 [PluginActionId("com.lastwave.streamdeck.playpause")]
 public sealed class LastWavePlayPauseAction : KeypadBase
 {
-    private const int MaxTitleLength = 12;
+    private sealed class PlayPauseSettings
+    {
+        [JsonProperty("playIconDataUri")]
+        public string? PlayIconDataUri { get; set; }
+
+        [JsonProperty("playIconName")]
+        public string? PlayIconName { get; set; }
+
+        [JsonProperty("pauseIconDataUri")]
+        public string? PauseIconDataUri { get; set; }
+
+        [JsonProperty("pauseIconName")]
+        public string? PauseIconName { get; set; }
+
+        [JsonProperty("iconScalePercent")]
+        public int IconScalePercent { get; set; } = 46;
+    }
 
     private readonly LastWaveSmtcService _smtc = LastWaveSmtcService.Instance;
+    private readonly object _settingsLock = new();
+
+    private byte[]? _customPlayIconBytes;
+    private byte[]? _customPauseIconBytes;
+    private int _iconScalePercent = 46;
+    private int _settingsVersion;
+
     private int _isRefreshing;
-    private string? _lastTitle;
-    private string? _lastCoverDataUri;
-    private bool _hasCustomImage;
+    private string? _lastRenderSignature;
+    private bool _titleCleared;
 
     public LastWavePlayPauseAction(ISDConnection connection, InitialPayload payload)
         : base(connection, payload)
     {
-        _ = RefreshAsync();
+        ApplySettings(payload?.Settings);
+        _ = RefreshAsync(forceRedraw: true);
     }
 
     public override async void KeyPressed(KeyPayload payload)
@@ -30,7 +55,7 @@ public sealed class LastWavePlayPauseAction : KeypadBase
                 await Connection.ShowAlert().ConfigureAwait(false);
             }
 
-            await RefreshAsync().ConfigureAwait(false);
+            await RefreshAsync(forceRedraw: true).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -44,11 +69,20 @@ public sealed class LastWavePlayPauseAction : KeypadBase
 
     public override async void OnTick()
     {
-        await RefreshAsync().ConfigureAwait(false);
+        await RefreshAsync(forceRedraw: false).ConfigureAwait(false);
     }
 
-    public override void ReceivedSettings(ReceivedSettingsPayload payload)
+    public override async void ReceivedSettings(ReceivedSettingsPayload payload)
     {
+        try
+        {
+            ApplySettings(payload?.Settings);
+            await RefreshAsync(forceRedraw: true).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.LogMessage(TracingLevel.ERROR, $"PlayPause ReceivedSettings failed: {ex}");
+        }
     }
 
     public override void ReceivedGlobalSettings(ReceivedGlobalSettingsPayload payload)
@@ -59,7 +93,32 @@ public sealed class LastWavePlayPauseAction : KeypadBase
     {
     }
 
-    private async Task RefreshAsync()
+    private void ApplySettings(JObject? rawSettings)
+    {
+        PlayPauseSettings parsed;
+        try
+        {
+            parsed = rawSettings?.ToObject<PlayPauseSettings>() ?? new PlayPauseSettings();
+        }
+        catch
+        {
+            parsed = new PlayPauseSettings();
+        }
+
+        var playBytes = DecodeDataUri(parsed.PlayIconDataUri);
+        var pauseBytes = DecodeDataUri(parsed.PauseIconDataUri);
+        var scale = parsed.IconScalePercent is >= 25 and <= 75 ? parsed.IconScalePercent : 46;
+
+        lock (_settingsLock)
+        {
+            _customPlayIconBytes = playBytes;
+            _customPauseIconBytes = pauseBytes;
+            _iconScalePercent = scale;
+            _settingsVersion++;
+        }
+    }
+
+    private async Task RefreshAsync(bool forceRedraw)
     {
         if (Interlocked.Exchange(ref _isRefreshing, 1) == 1)
         {
@@ -68,44 +127,48 @@ public sealed class LastWavePlayPauseAction : KeypadBase
 
         try
         {
+            if (!_titleCleared)
+            {
+                _titleCleared = true;
+                await Connection.SetTitleAsync(string.Empty).ConfigureAwait(false);
+            }
+
             var state = await _smtc.GetStateAsync().ConfigureAwait(false);
 
-            if (!state.IsRunning)
-            {
-                if (_hasCustomImage)
-                {
-                    await Connection.SetDefaultImageAsync().ConfigureAwait(false);
-                    _hasCustomImage = false;
-                    _lastCoverDataUri = null;
-                }
+            byte[]? playIconBytes;
+            byte[]? pauseIconBytes;
+            int iconScalePercent;
+            int settingsVersion;
 
-                await UpdateTitleIfChangedAsync("LastWave\nOffline").ConfigureAwait(false);
+            lock (_settingsLock)
+            {
+                playIconBytes = _customPlayIconBytes;
+                pauseIconBytes = _customPauseIconBytes;
+                iconScalePercent = _iconScalePercent;
+                settingsVersion = _settingsVersion;
+            }
+
+            var elapsedSec = (int)state.Elapsed.TotalSeconds;
+            var durationSec = (int)state.Duration.TotalSeconds;
+            var coverLength = state.CoverBytes?.Length ?? 0;
+
+            var signature =
+                $"{state.IsRunning}|{state.IsPlaying}|{state.Title}|{state.Artist}|{coverLength}|{elapsedSec}|{durationSec}|{state.HasTimeline}|{settingsVersion}";
+
+            if (!forceRedraw && string.Equals(_lastRenderSignature, signature, StringComparison.Ordinal))
+            {
                 return;
             }
 
-            if (!string.IsNullOrEmpty(state.CoverDataUri))
-            {
-                if (!string.Equals(_lastCoverDataUri, state.CoverDataUri, StringComparison.Ordinal))
-                {
-                    await Connection.SetImageAsync(state.CoverDataUri).ConfigureAwait(false);
-                    _lastCoverDataUri = state.CoverDataUri;
-                    _hasCustomImage = true;
-                }
-            }
-            else if (_hasCustomImage)
-            {
-                await Connection.SetDefaultImageAsync().ConfigureAwait(false);
-                _hasCustomImage = false;
-                _lastCoverDataUri = null;
-            }
+            _lastRenderSignature = signature;
 
-            var symbol = state.IsPlaying ? "▶" : "⏸";
-            var shortTitle = TruncateTitle(state.Title, MaxTitleLength);
-            var displayTitle = string.IsNullOrEmpty(shortTitle)
-                ? $"{symbol}\nLastWave"
-                : $"{symbol} {shortTitle}";
+            using var bitmap = PlayButtonRenderer.Render(
+                state,
+                playIconBytes,
+                pauseIconBytes,
+                iconScalePercent);
 
-            await UpdateTitleIfChangedAsync(displayTitle).ConfigureAwait(false);
+            await Connection.SetImageAsync(bitmap).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -117,31 +180,24 @@ public sealed class LastWavePlayPauseAction : KeypadBase
         }
     }
 
-    private async Task UpdateTitleIfChangedAsync(string title)
+    private static byte[]? DecodeDataUri(string? dataUri)
     {
-        if (string.Equals(_lastTitle, title, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(dataUri))
         {
-            return;
+            return null;
         }
 
-        _lastTitle = title;
-        await Connection.SetTitleAsync(title).ConfigureAwait(false);
-    }
-
-    private static string TruncateTitle(string title, int maxLength)
-    {
-        if (string.IsNullOrWhiteSpace(title))
+        try
         {
-            return string.Empty;
+            var commaIndex = dataUri.IndexOf(',');
+            var base64 = commaIndex >= 0 ? dataUri[(commaIndex + 1)..] : dataUri;
+            var bytes = Convert.FromBase64String(base64);
+            return bytes.Length > 0 ? bytes : null;
         }
-
-        var trimmed = title.Trim();
-        if (trimmed.Length <= maxLength)
+        catch
         {
-            return trimmed;
+            return null;
         }
-
-        return $"{trimmed[..(maxLength - 1)].TrimEnd()}…";
     }
 }
 

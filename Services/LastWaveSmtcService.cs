@@ -10,10 +10,14 @@ public sealed record LastWavePlaybackState(
     bool IsPlaying,
     string Title,
     string Artist,
-    string? CoverDataUri)
+    string? CoverDataUri,
+    byte[]? CoverBytes,
+    TimeSpan Elapsed,
+    TimeSpan Duration,
+    bool HasTimeline)
 {
     public static LastWavePlaybackState Offline { get; } =
-        new(false, false, string.Empty, string.Empty, null);
+        new(false, false, string.Empty, string.Empty, null, null, TimeSpan.Zero, TimeSpan.Zero, false);
 }
 
 public sealed class LastWaveSmtcService
@@ -21,11 +25,13 @@ public sealed class LastWaveSmtcService
     private const string AppFilter = "lastwave";
     private const int MaxCachedCovers = 32;
 
+    private sealed record CachedCover(string DataUri, byte[] Bytes);
+
     public static LastWaveSmtcService Instance { get; } = new();
 
     private readonly SemaphoreSlim _managerLock = new(1, 1);
     private readonly SemaphoreSlim _coverLock = new(1, 1);
-    private readonly Dictionary<string, string> _coverCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CachedCover> _coverCache = new(StringComparer.Ordinal);
 
     private GlobalSystemMediaTransportControlsSessionManager? _sessionManager;
 
@@ -127,15 +133,22 @@ public sealed class LastWaveSmtcService
             var mediaProperties = await session.TryGetMediaPropertiesAsync();
             var title = mediaProperties?.Title?.Trim() ?? string.Empty;
             var artist = mediaProperties?.Artist?.Trim() ?? string.Empty;
-            var coverDataUri = await GetOrLoadCoverDataUriAsync(title, artist, mediaProperties?.Thumbnail)
+
+            var cachedCover = await GetOrLoadCoverAsync(title, artist, mediaProperties?.Thumbnail)
                 .ConfigureAwait(false);
+
+            var (elapsed, duration, hasTimeline) = ReadTimeline(session, isPlaying);
 
             return new LastWavePlaybackState(
                 IsRunning: true,
                 IsPlaying: isPlaying,
                 Title: title,
                 Artist: artist,
-                CoverDataUri: coverDataUri);
+                CoverDataUri: cachedCover?.DataUri,
+                CoverBytes: cachedCover?.Bytes,
+                Elapsed: elapsed,
+                Duration: duration,
+                HasTimeline: hasTimeline);
         }
         catch (COMException)
         {
@@ -145,6 +158,52 @@ public sealed class LastWaveSmtcService
         catch
         {
             return LastWavePlaybackState.Offline;
+        }
+    }
+
+    private static (TimeSpan Elapsed, TimeSpan Duration, bool HasTimeline) ReadTimeline(
+        GlobalSystemMediaTransportControlsSession session,
+        bool isPlaying)
+    {
+        try
+        {
+            var timeline = session.GetTimelineProperties();
+            if (timeline is null)
+            {
+                return (TimeSpan.Zero, TimeSpan.Zero, false);
+            }
+
+            var startTime = timeline.StartTime;
+            var endTime = timeline.EndTime;
+            var duration = endTime - startTime;
+            var hasTimeline = duration > TimeSpan.Zero;
+
+            var position = timeline.Position;
+            if (isPlaying && timeline.LastUpdatedTime.Year >= 2000)
+            {
+                var sinceUpdate = DateTimeOffset.UtcNow - timeline.LastUpdatedTime;
+                if (sinceUpdate > TimeSpan.Zero && sinceUpdate < TimeSpan.FromHours(24))
+                {
+                    position += sinceUpdate;
+                }
+            }
+
+            var elapsed = position - startTime;
+            if (elapsed < TimeSpan.Zero)
+            {
+                elapsed = TimeSpan.Zero;
+            }
+
+            if (hasTimeline && elapsed > duration)
+            {
+                elapsed = duration;
+            }
+
+            return (elapsed, hasTimeline ? duration : TimeSpan.Zero, hasTimeline);
+        }
+        catch
+        {
+            return (TimeSpan.Zero, TimeSpan.Zero, false);
         }
     }
 
@@ -227,7 +286,7 @@ public sealed class LastWaveSmtcService
         _sessionManager = null;
     }
 
-    private async Task<string?> GetOrLoadCoverDataUriAsync(
+    private async Task<CachedCover?> GetOrLoadCoverAsync(
         string title,
         string artist,
         IRandomAccessStreamReference? thumbnail)
@@ -247,18 +306,18 @@ public sealed class LastWaveSmtcService
                 return null;
             }
 
-            var dataUri = await ReadThumbnailAsDataUriAsync(thumbnail).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(dataUri))
+            var loaded = await ReadThumbnailAsync(thumbnail).ConfigureAwait(false);
+            if (loaded is not null)
             {
                 if (_coverCache.Count >= MaxCachedCovers)
                 {
                     _coverCache.Clear();
                 }
 
-                _coverCache[cacheKey] = dataUri;
+                _coverCache[cacheKey] = loaded;
             }
 
-            return dataUri;
+            return loaded;
         }
         finally
         {
@@ -266,7 +325,7 @@ public sealed class LastWaveSmtcService
         }
     }
 
-    private static async Task<string?> ReadThumbnailAsDataUriAsync(IRandomAccessStreamReference thumbnail)
+    private static async Task<CachedCover?> ReadThumbnailAsync(IRandomAccessStreamReference thumbnail)
     {
         try
         {
@@ -287,7 +346,8 @@ public sealed class LastWaveSmtcService
             }
 
             var contentType = ResolveImageContentType(winRtStream.ContentType, bytes);
-            return $"data:{contentType};base64,{Convert.ToBase64String(bytes)}";
+            var dataUri = $"data:{contentType};base64,{Convert.ToBase64String(bytes)}";
+            return new CachedCover(dataUri, bytes);
         }
         catch
         {
