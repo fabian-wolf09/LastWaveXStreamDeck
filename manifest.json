@@ -21,7 +21,7 @@
     {
       "UUID": "com.lastwave.streamdeck.playpause",
       "Name": "Play / Pause",
-      "Tooltip": "Play/Pause umschalten und Albumcover mit eigenem Play-/Pause-Icon, Songtitel und Spielzeit (vergangen/gesamt) anzeigen.",
+      "Tooltip": "Play/Pause umschalten mit eigenen Stream-Deck-Icons (Bibliothek) oder Albumcover-Overlay inkl. Songtitel und Spielzeit (vergangen/gesamt).",
       "Icon": "images/actionIcon",
       "PropertyInspectorPath": "PropertyInspector/PlayPause.html",
       "Controllers": [
@@ -30,10 +30,18 @@
       "SupportedInMultiActions": true,
       "States": [
         {
-          "Image": "images/actionIcon",
-          "ShowTitle": false,
+          "Image": "images/playIcon",
+          "Name": "Play",
+          "ShowTitle": true,
           "TitleAlignment": "bottom",
-          "FontSize": 10
+          "FontSize": 9
+        },
+        {
+          "Image": "images/pauseIcon",
+          "Name": "Pause",
+          "ShowTitle": true,
+          "TitleAlignment": "bottom",
+          "FontSize": 9
         }
       ]
     },

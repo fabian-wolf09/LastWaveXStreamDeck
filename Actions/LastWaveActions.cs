@@ -8,8 +8,15 @@ namespace LastWaveStreamDeck.Actions;
 [PluginActionId("com.lastwave.streamdeck.playpause")]
 public sealed class LastWavePlayPauseAction : KeypadBase
 {
+    private const string ModeNative = "native";
+    private const string ModeOverlay = "overlay";
+    private const int MaxNativeTitleLength = 12;
+
     private sealed class PlayPauseSettings
     {
+        [JsonProperty("displayMode")]
+        public string? DisplayMode { get; set; }
+
         [JsonProperty("playIconDataUri")]
         public string? PlayIconDataUri { get; set; }
 
@@ -29,6 +36,7 @@ public sealed class LastWavePlayPauseAction : KeypadBase
     private readonly LastWaveSmtcService _smtc = LastWaveSmtcService.Instance;
     private readonly object _settingsLock = new();
 
+    private string _displayMode = ModeNative;
     private byte[]? _customPlayIconBytes;
     private byte[]? _customPauseIconBytes;
     private int _iconScalePercent = 46;
@@ -36,7 +44,9 @@ public sealed class LastWavePlayPauseAction : KeypadBase
 
     private int _isRefreshing;
     private string? _lastRenderSignature;
-    private bool _titleCleared;
+    private string? _lastTitle;
+    private uint? _lastState;
+    private bool _hasCustomRenderedImage;
 
     public LastWavePlayPauseAction(ISDConnection connection, InitialPayload payload)
         : base(connection, payload)
@@ -53,6 +63,10 @@ public sealed class LastWavePlayPauseAction : KeypadBase
             if (!success)
             {
                 await Connection.ShowAlert().ConfigureAwait(false);
+            }
+            else
+            {
+                await Task.Delay(150).ConfigureAwait(false);
             }
 
             await RefreshAsync(forceRedraw: true).ConfigureAwait(false);
@@ -109,8 +123,16 @@ public sealed class LastWavePlayPauseAction : KeypadBase
         var pauseBytes = DecodeDataUri(parsed.PauseIconDataUri);
         var scale = parsed.IconScalePercent is >= 25 and <= 75 ? parsed.IconScalePercent : 46;
 
+        var mode = parsed.DisplayMode?.Trim().ToLowerInvariant() switch
+        {
+            ModeNative => ModeNative,
+            ModeOverlay => ModeOverlay,
+            _ => (playBytes is not null || pauseBytes is not null) ? ModeOverlay : ModeNative
+        };
+
         lock (_settingsLock)
         {
+            _displayMode = mode;
             _customPlayIconBytes = playBytes;
             _customPauseIconBytes = pauseBytes;
             _iconScalePercent = scale;
@@ -127,14 +149,9 @@ public sealed class LastWavePlayPauseAction : KeypadBase
 
         try
         {
-            if (!_titleCleared)
-            {
-                _titleCleared = true;
-                await Connection.SetTitleAsync(string.Empty).ConfigureAwait(false);
-            }
-
             var state = await _smtc.GetStateAsync().ConfigureAwait(false);
 
+            string displayMode;
             byte[]? playIconBytes;
             byte[]? pauseIconBytes;
             int iconScalePercent;
@@ -142,33 +159,34 @@ public sealed class LastWavePlayPauseAction : KeypadBase
 
             lock (_settingsLock)
             {
+                displayMode = _displayMode;
                 playIconBytes = _customPlayIconBytes;
                 pauseIconBytes = _customPauseIconBytes;
                 iconScalePercent = _iconScalePercent;
                 settingsVersion = _settingsVersion;
             }
 
-            var elapsedSec = (int)state.Elapsed.TotalSeconds;
-            var durationSec = (int)state.Duration.TotalSeconds;
-            var coverLength = state.CoverBytes?.Length ?? 0;
-
-            var signature =
-                $"{state.IsRunning}|{state.IsPlaying}|{state.Title}|{state.Artist}|{coverLength}|{elapsedSec}|{durationSec}|{state.HasTimeline}|{settingsVersion}";
-
-            if (!forceRedraw && string.Equals(_lastRenderSignature, signature, StringComparison.Ordinal))
+            // State 0 = Play (when paused/offline), State 1 = Pause (when playing).
+            var targetState = state.IsRunning && state.IsPlaying ? 1u : 0u;
+            if (forceRedraw || _lastState != targetState)
             {
+                _lastState = targetState;
+                await Connection.SetStateAsync(targetState).ConfigureAwait(false);
+            }
+
+            if (string.Equals(displayMode, ModeNative, StringComparison.Ordinal))
+            {
+                await RenderNativeModeAsync(state, forceRedraw).ConfigureAwait(false);
                 return;
             }
 
-            _lastRenderSignature = signature;
-
-            using var bitmap = PlayButtonRenderer.Render(
+            await RenderOverlayModeAsync(
                 state,
                 playIconBytes,
                 pauseIconBytes,
-                iconScalePercent);
-
-            await Connection.SetImageAsync(bitmap).ConfigureAwait(false);
+                iconScalePercent,
+                settingsVersion,
+                forceRedraw).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -178,6 +196,128 @@ public sealed class LastWavePlayPauseAction : KeypadBase
         {
             Interlocked.Exchange(ref _isRefreshing, 0);
         }
+    }
+
+    private async Task RenderNativeModeAsync(LastWavePlaybackState state, bool forceRedraw)
+    {
+        if (_hasCustomRenderedImage || forceRedraw)
+        {
+            if (_hasCustomRenderedImage)
+            {
+                await Connection.SetDefaultImageAsync().ConfigureAwait(false);
+                _hasCustomRenderedImage = false;
+                _lastRenderSignature = null;
+            }
+        }
+
+        var title = FormatNativeTitle(state);
+        if (forceRedraw || !string.Equals(_lastTitle, title, StringComparison.Ordinal))
+        {
+            _lastTitle = title;
+            await Connection.SetTitleAsync(title).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RenderOverlayModeAsync(
+        LastWavePlaybackState state,
+        byte[]? playIconBytes,
+        byte[]? pauseIconBytes,
+        int iconScalePercent,
+        int settingsVersion,
+        bool forceRedraw)
+    {
+        if (!string.Equals(_lastTitle, string.Empty, StringComparison.Ordinal))
+        {
+            _lastTitle = string.Empty;
+            await Connection.SetTitleAsync(string.Empty).ConfigureAwait(false);
+        }
+
+        var elapsedSec = (int)state.Elapsed.TotalSeconds;
+        var durationSec = (int)state.Duration.TotalSeconds;
+        var coverLength = state.CoverBytes?.Length ?? 0;
+
+        var signature =
+            $"overlay|{state.IsRunning}|{state.IsPlaying}|{state.Title}|{state.Artist}|{coverLength}|{elapsedSec}|{durationSec}|{state.HasTimeline}|{settingsVersion}";
+
+        if (!forceRedraw && _hasCustomRenderedImage && string.Equals(_lastRenderSignature, signature, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastRenderSignature = signature;
+
+        using var bitmap = PlayButtonRenderer.Render(
+            state,
+            playIconBytes,
+            pauseIconBytes,
+            iconScalePercent);
+
+        await Connection.SetImageAsync(bitmap).ConfigureAwait(false);
+        _hasCustomRenderedImage = true;
+    }
+
+    private static string FormatNativeTitle(LastWavePlaybackState state)
+    {
+        if (!state.IsRunning)
+        {
+            return "LastWave\nOffline";
+        }
+
+        var shortTitle = TruncateTitle(state.Title, MaxNativeTitleLength);
+        if (string.IsNullOrEmpty(shortTitle))
+        {
+            shortTitle = "LastWave";
+        }
+
+        var timeText = FormatCompactTime(state);
+        return string.IsNullOrEmpty(timeText)
+            ? shortTitle
+            : $"{shortTitle}\n{timeText}";
+    }
+
+    private static string FormatCompactTime(LastWavePlaybackState state)
+    {
+        if (state.HasTimeline && state.Duration > TimeSpan.Zero)
+        {
+            var useHours = state.Duration.TotalHours >= 1 || state.Elapsed.TotalHours >= 1;
+            var sep = useHours ? "/" : " / ";
+            return $"{FormatTimeSpan(state.Elapsed, useHours)}{sep}{FormatTimeSpan(state.Duration, useHours)}";
+        }
+
+        if (state.Elapsed > TimeSpan.Zero)
+        {
+            return FormatTimeSpan(state.Elapsed, state.Elapsed.TotalHours >= 1);
+        }
+
+        return string.Empty;
+    }
+
+    private static string FormatTimeSpan(TimeSpan time, bool includeHours)
+    {
+        if (time < TimeSpan.Zero)
+        {
+            time = TimeSpan.Zero;
+        }
+
+        return includeHours
+            ? $"{(int)time.TotalHours}:{time.Minutes:D2}:{time.Seconds:D2}"
+            : $"{(int)time.TotalMinutes}:{time.Seconds:D2}";
+    }
+
+    private static string TruncateTitle(string title, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = title.Trim();
+        if (trimmed.Length <= maxLength)
+        {
+            return trimmed;
+        }
+
+        return $"{trimmed[..(maxLength - 1)].TrimEnd()}…";
     }
 
     private static byte[]? DecodeDataUri(string? dataUri)
