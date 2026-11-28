@@ -1,0 +1,333 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using Windows.Media.Control;
+using Windows.Storage.Streams;
+
+namespace LastWaveStreamDeck.Services;
+
+public sealed record LastWavePlaybackState(
+    bool IsRunning,
+    bool IsPlaying,
+    string Title,
+    string Artist,
+    string? CoverDataUri)
+{
+    public static LastWavePlaybackState Offline { get; } =
+        new(false, false, string.Empty, string.Empty, null);
+}
+
+public sealed class LastWaveSmtcService
+{
+    private const string AppFilter = "lastwave";
+    private const int MaxCachedCovers = 32;
+
+    public static LastWaveSmtcService Instance { get; } = new();
+
+    private readonly SemaphoreSlim _managerLock = new(1, 1);
+    private readonly SemaphoreSlim _coverLock = new(1, 1);
+    private readonly Dictionary<string, string> _coverCache = new(StringComparer.Ordinal);
+
+    private GlobalSystemMediaTransportControlsSessionManager? _sessionManager;
+
+    private LastWaveSmtcService()
+    {
+    }
+
+    public async Task<bool> TogglePlayPauseAsync()
+    {
+        var session = await GetLastWaveSessionAsync().ConfigureAwait(false);
+        if (session is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (await session.TryTogglePlayPauseAsync())
+            {
+                return true;
+            }
+
+            var status = session.GetPlaybackInfo()?.PlaybackStatus;
+            return status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+                ? await session.TryPauseAsync()
+                : await session.TryPlayAsync();
+        }
+        catch (COMException)
+        {
+            ResetSessionManager();
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> NextAsync()
+    {
+        var session = await GetLastWaveSessionAsync().ConfigureAwait(false);
+        if (session is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return await session.TrySkipNextAsync();
+        }
+        catch (COMException)
+        {
+            ResetSessionManager();
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> PreviousAsync()
+    {
+        var session = await GetLastWaveSessionAsync().ConfigureAwait(false);
+        if (session is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return await session.TrySkipPreviousAsync();
+        }
+        catch (COMException)
+        {
+            ResetSessionManager();
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<LastWavePlaybackState> GetStateAsync()
+    {
+        var session = await GetLastWaveSessionAsync().ConfigureAwait(false);
+        if (session is null)
+        {
+            return LastWavePlaybackState.Offline;
+        }
+
+        try
+        {
+            var playbackInfo = session.GetPlaybackInfo();
+            var isPlaying = playbackInfo?.PlaybackStatus ==
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
+            var mediaProperties = await session.TryGetMediaPropertiesAsync();
+            var title = mediaProperties?.Title?.Trim() ?? string.Empty;
+            var artist = mediaProperties?.Artist?.Trim() ?? string.Empty;
+            var coverDataUri = await GetOrLoadCoverDataUriAsync(title, artist, mediaProperties?.Thumbnail)
+                .ConfigureAwait(false);
+
+            return new LastWavePlaybackState(
+                IsRunning: true,
+                IsPlaying: isPlaying,
+                Title: title,
+                Artist: artist,
+                CoverDataUri: coverDataUri);
+        }
+        catch (COMException)
+        {
+            ResetSessionManager();
+            return LastWavePlaybackState.Offline;
+        }
+        catch
+        {
+            return LastWavePlaybackState.Offline;
+        }
+    }
+
+    private async Task<GlobalSystemMediaTransportControlsSession?> GetLastWaveSessionAsync()
+    {
+        var manager = await GetSessionManagerAsync().ConfigureAwait(false);
+        if (manager is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var sessions = manager.GetSessions();
+            GlobalSystemMediaTransportControlsSession? fallbackSession = null;
+
+            foreach (var session in sessions)
+            {
+                var appId = session.SourceAppUserModelId;
+                if (string.IsNullOrWhiteSpace(appId) ||
+                    !appId.Contains(AppFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var playbackInfo = session.GetPlaybackInfo();
+                if (playbackInfo?.PlaybackStatus ==
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                {
+                    return session;
+                }
+
+                fallbackSession ??= session;
+            }
+
+            return fallbackSession;
+        }
+        catch (COMException)
+        {
+            ResetSessionManager();
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<GlobalSystemMediaTransportControlsSessionManager?> GetSessionManagerAsync()
+    {
+        var existing = _sessionManager;
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        await _managerLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_sessionManager is not null)
+            {
+                return _sessionManager;
+            }
+
+            _sessionManager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            return _sessionManager;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _managerLock.Release();
+        }
+    }
+
+    private void ResetSessionManager()
+    {
+        _sessionManager = null;
+    }
+
+    private async Task<string?> GetOrLoadCoverDataUriAsync(
+        string title,
+        string artist,
+        IRandomAccessStreamReference? thumbnail)
+    {
+        var cacheKey = $"{title}|{artist}";
+
+        await _coverLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_coverCache.TryGetValue(cacheKey, out var cachedCover))
+            {
+                return cachedCover;
+            }
+
+            if (thumbnail is null)
+            {
+                return null;
+            }
+
+            var dataUri = await ReadThumbnailAsDataUriAsync(thumbnail).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(dataUri))
+            {
+                if (_coverCache.Count >= MaxCachedCovers)
+                {
+                    _coverCache.Clear();
+                }
+
+                _coverCache[cacheKey] = dataUri;
+            }
+
+            return dataUri;
+        }
+        finally
+        {
+            _coverLock.Release();
+        }
+    }
+
+    private static async Task<string?> ReadThumbnailAsDataUriAsync(IRandomAccessStreamReference thumbnail)
+    {
+        try
+        {
+            using var winRtStream = await thumbnail.OpenReadAsync();
+            if (winRtStream is null || winRtStream.Size == 0)
+            {
+                return null;
+            }
+
+            using var readStream = winRtStream.AsStreamForRead();
+            using var memoryStream = new MemoryStream();
+            await readStream.CopyToAsync(memoryStream).ConfigureAwait(false);
+
+            var bytes = memoryStream.ToArray();
+            if (bytes.Length == 0)
+            {
+                return null;
+            }
+
+            var contentType = ResolveImageContentType(winRtStream.ContentType, bytes);
+            return $"data:{contentType};base64,{Convert.ToBase64String(bytes)}";
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string ResolveImageContentType(string? reportedContentType, byte[] bytes)
+    {
+        if (!string.IsNullOrWhiteSpace(reportedContentType) &&
+            reportedContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            return reportedContentType;
+        }
+
+        if (bytes.Length >= 8 &&
+            bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
+        {
+            return "image/png";
+        }
+
+        if (bytes.Length >= 3 &&
+            bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+        {
+            return "image/jpeg";
+        }
+
+        if (bytes.Length >= 6 &&
+            bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38)
+        {
+            return "image/gif";
+        }
+
+        if (bytes.Length >= 12 &&
+            bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+            bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50)
+        {
+            return "image/webp";
+        }
+
+        return "image/png";
+    }
+}

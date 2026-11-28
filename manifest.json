@@ -1,0 +1,119 @@
+{
+  "SDKVersion": 2,
+  "Author": "LastWave",
+  "CodePath": "LastWaveStreamDeck.exe",
+  "Category": "LastWave Desktop",
+  "CategoryIcon": "images/pluginIcon",
+  "Description": "Steuert LastWave Desktop exklusiv über Windows SMTC und WASAPI.",
+  "Name": "LastWave Desktop",
+  "Icon": "images/pluginIcon",
+  "Version": "1.0.0.0",
+  "Software": {
+    "MinimumVersion": "6.4"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Actions": [
+    {
+      "UUID": "com.lastwave.streamdeck.playpause",
+      "Name": "Play / Pause",
+      "Tooltip": "Play/Pause umschalten und aktuelles Albumcover sowie Songtitel aus LastWave Desktop anzeigen.",
+      "Icon": "images/actionIcon",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "images/actionIcon",
+          "TitleAlignment": "bottom",
+          "FontSize": 10
+        }
+      ]
+    },
+    {
+      "UUID": "com.lastwave.streamdeck.next",
+      "Name": "Next Track",
+      "Tooltip": "Zum nächsten Track in LastWave Desktop springen.",
+      "Icon": "images/actionIcon",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "images/actionIcon",
+          "TitleAlignment": "middle"
+        }
+      ]
+    },
+    {
+      "UUID": "com.lastwave.streamdeck.previous",
+      "Name": "Previous Track",
+      "Tooltip": "Zum vorherigen Track in LastWave Desktop springen.",
+      "Icon": "images/actionIcon",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "images/actionIcon",
+          "TitleAlignment": "middle"
+        }
+      ]
+    },
+    {
+      "UUID": "com.lastwave.streamdeck.volup",
+      "Name": "Volume Up (+5%)",
+      "Tooltip": "Lautstärke von LastWave Desktop um 5 % erhöhen.",
+      "Icon": "images/actionIcon",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "images/actionIcon",
+          "TitleAlignment": "middle"
+        }
+      ]
+    },
+    {
+      "UUID": "com.lastwave.streamdeck.voldown",
+      "Name": "Volume Down (-5%)",
+      "Tooltip": "Lautstärke von LastWave Desktop um 5 % verringern.",
+      "Icon": "images/actionIcon",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "images/actionIcon",
+          "TitleAlignment": "middle"
+        }
+      ]
+    },
+    {
+      "UUID": "com.lastwave.streamdeck.mute",
+      "Name": "Mute Toggle",
+      "Tooltip": "LastWave Desktop stummschalten oder Stummschaltung aufheben und Status anzeigen.",
+      "Icon": "images/actionIcon",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "images/actionIcon",
+          "TitleAlignment": "middle"
+        }
+      ]
+    }
+  ]
+}
