@@ -41,8 +41,8 @@ public sealed class RenderedCluster : IDisposable
 public static class LastWaveTileRenderer
 {
     public const int TileSize = 144;
-    private const float CompactTextStripHeight = 68f;
-    private const float LargeTextStripHeight = 86f;
+    private const float CompactTextStripHeight = 96f;
+    private const float LargeTextStripHeight = 140f;
     private const float BrightLuminanceThreshold = 135f;
 
     private static readonly SKSamplingOptions HighQualitySampling =
@@ -166,7 +166,9 @@ public static class LastWaveTileRenderer
 
             // Combined Play / Pause icon centered across the whole Play group above the text strip.
             var iconRegion = new SKRect(pgRect.Left, pgRect.Top, pgRect.Right, stripRect.Top);
-            var symbolSize = Math.Clamp(Math.Min(iconRegion.Width, iconRegion.Height) * 0.52f, 36f, 114f);
+            var symbolSize = useLargeTextStrip
+                ? Math.Clamp(Math.Min(iconRegion.Width, iconRegion.Height) * 0.60f, 56f, 108f)
+                : Math.Clamp(Math.Min(iconRegion.Width, iconRegion.Height) * 0.72f, 28f, 38f);
             var symbolRect = new SKRect(
                 iconRegion.MidX - symbolSize / 2f,
                 iconRegion.MidY - symbolSize / 2f,
@@ -177,14 +179,13 @@ public static class LastWaveTileRenderer
             var showPause = playbackState.IsRunning && playbackState.IsPlaying;
             DrawPlayPauseSymbol(canvas, iconRegion.MidX, iconRegion.MidY, symbolSize, showPause, iconColors);
 
-            // Dynamic expanding song title + elapsed/total timer + progress bar.
+            // Dynamic expanding song name, separate artist line, elapsed/total timer, and progress bar.
             DrawPlayTextAndProgress(
                 canvas,
                 backgroundSnapshot,
                 pgRect,
                 stripRect,
                 useLargeTextStrip,
-                stripMaxCol - stripMinCol + 1,
                 playbackState,
                 hasCover);
         }
@@ -293,7 +294,6 @@ public static class LastWaveTileRenderer
         SKRect pgRect,
         SKRect stripRect,
         bool useLargeTextStrip,
-        int stripCols,
         LastWavePlaybackState state,
         bool hasCover)
     {
@@ -303,44 +303,109 @@ public static class LastWaveTileRenderer
         if (!state.IsRunning || !state.HasActiveMedia)
         {
             var offlineColors = ResolveContrast(backgroundSnapshot, stripRect, hasCover);
-            var appSize = useLargeTextStrip ? 32f : 24f;
-            var statusSize = useLargeTextStrip ? 28f : 22f;
+            var appSize = useLargeTextStrip ? 46f : 30f;
+            var statusSize = useLargeTextStrip ? 40f : 28f;
 
             using var appFont = new SKFont(BoldTypeface, appSize);
             using var statusFont = new SKFont(SemiBoldTypeface, statusSize);
 
-            var appBaseline = useLargeTextStrip ? stripRect.Top + 34f : stripRect.Top + 26f;
-            var statusBaseline = useLargeTextStrip ? stripRect.Top + 68f : stripRect.Top + 55f;
+            var appBaseline = useLargeTextStrip ? stripRect.Top + 56f : stripRect.Top + 36f;
+            var statusBaseline = useLargeTextStrip ? stripRect.Top + 106f : stripRect.Top + 72f;
 
             DrawTextWithShadow(canvas, "LastWave", pgRect.MidX, appBaseline, SKTextAlign.Center, appFont, offlineColors);
             DrawTextWithShadow(canvas, "Offline", pgRect.MidX, statusBaseline, SKTextAlign.Center, statusFont, offlineColors);
             return;
         }
 
+        var rawTitle = string.IsNullOrWhiteSpace(state.Title) ? "LastWave" : state.Title.Trim();
+        var rawArtist = state.Artist?.Trim() ?? string.Empty;
+        var hasArtist = !string.IsNullOrEmpty(rawArtist);
+
         var timeText = FormatPlaybackTime(state);
         var hasTime = !string.IsNullOrEmpty(timeText);
 
-        var titleFontSize = useLargeTextStrip ? 32f : 24f;
-        var timeFontSize = useLargeTextStrip ? 34f : 27f;
+        float titleFontSize;
+        float artistFontSize;
+        float timeFontSize;
+        float titleBaselineY;
+        float artistBaselineY;
+        float timeBaselineY;
 
-        using var titleFont = new SKFont(BoldTypeface, titleFontSize);
-        var rawTitle = BuildDisplayTitle(state, titleFont, maxStripWidth, stripCols);
-        var titleToDraw = TruncateToFit(rawTitle, titleFont, maxStripWidth);
-        var titleWidth = titleFont.MeasureText(titleToDraw);
+        if (hasArtist && hasTime)
+        {
+            titleFontSize = useLargeTextStrip ? 42f : 28f;
+            artistFontSize = useLargeTextStrip ? 34f : 23f;
+            timeFontSize = useLargeTextStrip ? 42f : 30f;
 
-        var titleCenterX = ComputeDynamicTextCenterX(pgRect.MidX, titleWidth, stripRect.Left + padX, stripRect.Right - padX);
-        var titleBaselineY = hasTime
-            ? (useLargeTextStrip ? stripRect.Top + 32f : stripRect.Top + 25f)
-            : (useLargeTextStrip ? stripRect.Top + 54f : stripRect.Top + 44f);
-        var titleSampleRect = new SKRect(
-            titleCenterX - titleWidth / 2f - 4f,
-            titleBaselineY - titleFontSize,
-            titleCenterX + titleWidth / 2f + 4f,
-            titleBaselineY + 4f);
+            titleBaselineY = useLargeTextStrip ? stripRect.Top + 40f : stripRect.Top + 26f;
+            artistBaselineY = useLargeTextStrip ? stripRect.Top + 80f : stripRect.Top + 53f;
+            timeBaselineY = useLargeTextStrip ? stripRect.Bottom - 18f : stripRect.Bottom - 13f;
+        }
+        else if (hasArtist)
+        {
+            titleFontSize = useLargeTextStrip ? 48f : 32f;
+            artistFontSize = useLargeTextStrip ? 38f : 26f;
+            timeFontSize = 0f;
 
-        var titleColors = ResolveContrast(backgroundSnapshot, titleSampleRect, hasCover);
-        DrawTextWithShadow(canvas, titleToDraw, titleCenterX, titleBaselineY, SKTextAlign.Center, titleFont, titleColors);
+            titleBaselineY = useLargeTextStrip ? stripRect.Top + 58f : stripRect.Top + 38f;
+            artistBaselineY = useLargeTextStrip ? stripRect.Top + 106f : stripRect.Top + 72f;
+            timeBaselineY = 0f;
+        }
+        else if (hasTime)
+        {
+            titleFontSize = useLargeTextStrip ? 48f : 32f;
+            artistFontSize = 0f;
+            timeFontSize = useLargeTextStrip ? 46f : 32f;
 
+            titleBaselineY = useLargeTextStrip ? stripRect.Top + 56f : stripRect.Top + 36f;
+            artistBaselineY = 0f;
+            timeBaselineY = useLargeTextStrip ? stripRect.Bottom - 20f : stripRect.Bottom - 14f;
+        }
+        else
+        {
+            titleFontSize = useLargeTextStrip ? 50f : 34f;
+            artistFontSize = 0f;
+            timeFontSize = 0f;
+
+            titleBaselineY = useLargeTextStrip ? stripRect.Top + 82f : stripRect.Top + 58f;
+            artistBaselineY = 0f;
+            timeBaselineY = 0f;
+        }
+
+        // Line 1: Song Name
+        using (var titleFont = new SKFont(BoldTypeface, titleFontSize))
+        {
+            var titleToDraw = TruncateToFit(rawTitle, titleFont, maxStripWidth);
+            var titleWidth = titleFont.MeasureText(titleToDraw);
+            var titleCenterX = ComputeDynamicTextCenterX(pgRect.MidX, titleWidth, stripRect.Left + padX, stripRect.Right - padX);
+            var titleSampleRect = new SKRect(
+                titleCenterX - titleWidth / 2f - 4f,
+                titleBaselineY - titleFontSize,
+                titleCenterX + titleWidth / 2f + 4f,
+                titleBaselineY + 4f);
+
+            var titleColors = ResolveContrast(backgroundSnapshot, titleSampleRect, hasCover);
+            DrawTextWithShadow(canvas, titleToDraw, titleCenterX, titleBaselineY, SKTextAlign.Center, titleFont, titleColors);
+        }
+
+        // Line 2: Artist (separate line)
+        if (hasArtist)
+        {
+            using var artistFont = new SKFont(SemiBoldTypeface, artistFontSize);
+            var artistToDraw = TruncateToFit(rawArtist, artistFont, maxStripWidth);
+            var artistWidth = artistFont.MeasureText(artistToDraw);
+            var artistCenterX = ComputeDynamicTextCenterX(pgRect.MidX, artistWidth, stripRect.Left + padX, stripRect.Right - padX);
+            var artistSampleRect = new SKRect(
+                artistCenterX - artistWidth / 2f - 4f,
+                artistBaselineY - artistFontSize,
+                artistCenterX + artistWidth / 2f + 4f,
+                artistBaselineY + 4f);
+
+            var artistColors = ResolveContrast(backgroundSnapshot, artistSampleRect, hasCover);
+            DrawTextWithShadow(canvas, artistToDraw, artistCenterX, artistBaselineY, SKTextAlign.Center, artistFont, artistColors);
+        }
+
+        // Line 3: Elapsed / Total Time + Progress Bar
         if (hasTime)
         {
             var fittedTime = timeText;
@@ -350,14 +415,13 @@ public static class LastWaveTileRenderer
                 fittedTime = fittedTime.Replace(" / ", "/", StringComparison.Ordinal);
             }
 
-            while (timeFont.Size > 16f && timeFont.MeasureText(fittedTime) > maxStripWidth)
+            while (timeFont.Size > 18f && timeFont.MeasureText(fittedTime) > maxStripWidth)
             {
                 timeFont.Size -= 1f;
             }
 
             var timeWidth = timeFont.MeasureText(fittedTime);
             var timeCenterX = ComputeDynamicTextCenterX(pgRect.MidX, timeWidth, stripRect.Left + padX, stripRect.Right - padX);
-            var timeBaselineY = useLargeTextStrip ? stripRect.Bottom - 15f : stripRect.Bottom - 12f;
             var timeSampleRect = new SKRect(
                 timeCenterX - timeWidth / 2f - 4f,
                 timeBaselineY - timeFont.Size,
@@ -369,31 +433,9 @@ public static class LastWaveTileRenderer
 
             if (state.HasTimeline && state.Duration > TimeSpan.Zero)
             {
-                DrawProgressBar(canvas, backgroundSnapshot, stripRect, state.Elapsed, state.Duration, hasCover, useLargeTextStrip ? 7f : 6f);
+                DrawProgressBar(canvas, backgroundSnapshot, stripRect, state.Elapsed, state.Duration, hasCover, useLargeTextStrip ? 8f : 6f);
             }
         }
-    }
-
-    private static string BuildDisplayTitle(
-        LastWavePlaybackState state,
-        SKFont font,
-        float maxStripWidth,
-        int stripCols)
-    {
-        var title = string.IsNullOrWhiteSpace(state.Title) ? "LastWave" : state.Title.Trim();
-        var artist = state.Artist?.Trim() ?? string.Empty;
-
-        if (stripCols >= 2 && !string.IsNullOrEmpty(artist))
-        {
-            var combined = $"{title} — {artist}";
-            if (font.MeasureText(combined) <= maxStripWidth ||
-                font.MeasureText(title) <= maxStripWidth * 0.72f)
-            {
-                return combined;
-            }
-        }
-
-        return title;
     }
 
     private static float ComputeDynamicTextCenterX(
@@ -463,32 +505,39 @@ public static class LastWaveTileRenderer
 
         var hasLabel = !string.IsNullOrEmpty(statusLabel);
 
+        var symbolCenterX = tileRect.MidX;
         float symbolCenterY;
         float symbolSize;
+        var labelCenterX = tileRect.MidX;
         float labelBaselineY = 0f;
-        float labelFontSize = 20f;
+        float labelFontSize = 24f;
+        var maxLabelWidth = tileRect.Width - 8f;
 
         if (hasExpandedBottomText)
         {
             if (hasLabel)
             {
-                symbolCenterY = tileRect.Top + 23f;
-                symbolSize = 30f;
-                labelBaselineY = tileRect.Top + 67f;
-                labelFontSize = 23f;
+                // Side-by-side compact header in top 48px band so it never overlaps the 3-line text strip.
+                symbolCenterX = tileRect.Left + 30f;
+                symbolCenterY = tileRect.Top + 24f;
+                symbolSize = 28f;
+                labelCenterX = tileRect.Left + 94f;
+                labelBaselineY = tileRect.Top + 34f;
+                labelFontSize = 26f;
+                maxLabelWidth = 86f;
             }
             else
             {
-                symbolCenterY = tileRect.Top + 38f;
-                symbolSize = 42f;
+                symbolCenterY = tileRect.Top + 24f;
+                symbolSize = 34f;
             }
         }
         else if (hasLabel)
         {
-            symbolCenterY = tileRect.Top + 45f;
-            symbolSize = 46f;
-            labelBaselineY = tileRect.Top + 123f;
-            labelFontSize = 30f;
+            symbolCenterY = tileRect.Top + 42f;
+            symbolSize = 44f;
+            labelBaselineY = tileRect.Top + 126f;
+            labelFontSize = 36f;
         }
         else
         {
@@ -497,9 +546,9 @@ public static class LastWaveTileRenderer
         }
 
         var symbolRect = new SKRect(
-            tileRect.MidX - symbolSize / 2f,
+            symbolCenterX - symbolSize / 2f,
             symbolCenterY - symbolSize / 2f,
-            tileRect.MidX + symbolSize / 2f,
+            symbolCenterX + symbolSize / 2f,
             symbolCenterY + symbolSize / 2f);
 
         var iconColors = ResolveContrast(backgroundSnapshot, symbolRect, hasCover);
@@ -507,25 +556,25 @@ public static class LastWaveTileRenderer
         switch (tile.Kind)
         {
             case LastWaveActionKind.Previous:
-                DrawSkipSymbol(canvas, tileRect.MidX, symbolCenterY, symbolSize, isNext: false, iconColors);
+                DrawSkipSymbol(canvas, symbolCenterX, symbolCenterY, symbolSize, isNext: false, iconColors);
                 break;
 
             case LastWaveActionKind.Next:
-                DrawSkipSymbol(canvas, tileRect.MidX, symbolCenterY, symbolSize, isNext: true, iconColors);
+                DrawSkipSymbol(canvas, symbolCenterX, symbolCenterY, symbolSize, isNext: true, iconColors);
                 break;
 
             case LastWaveActionKind.VolumeUp:
-                DrawVolumeStepSymbol(canvas, tileRect.MidX, symbolCenterY, symbolSize, isUp: true, iconColors);
+                DrawVolumeStepSymbol(canvas, symbolCenterX, symbolCenterY, symbolSize, isUp: true, iconColors);
                 break;
 
             case LastWaveActionKind.VolumeDown:
-                DrawVolumeStepSymbol(canvas, tileRect.MidX, symbolCenterY, symbolSize, isUp: false, iconColors);
+                DrawVolumeStepSymbol(canvas, symbolCenterX, symbolCenterY, symbolSize, isUp: false, iconColors);
                 break;
 
             case LastWaveActionKind.Mute:
                 DrawMuteSymbol(
                     canvas,
-                    tileRect.MidX,
+                    symbolCenterX,
                     symbolCenterY,
                     symbolSize,
                     isMuted: !audioStatus.IsFound || audioStatus.IsMuted,
@@ -535,25 +584,24 @@ public static class LastWaveTileRenderer
 
         if (hasLabel && statusLabel is not null)
         {
-            var maxLabelWidth = tileRect.Width - 10f;
             using var labelFont = new SKFont(BoldTypeface, labelFontSize);
-            while (labelFont.Size > 14f && labelFont.MeasureText(statusLabel) > maxLabelWidth)
+            while (labelFont.Size > 15f && labelFont.MeasureText(statusLabel) > maxLabelWidth)
             {
                 labelFont.Size -= 1f;
             }
 
             var textWidth = labelFont.MeasureText(statusLabel);
             var labelSampleRect = new SKRect(
-                tileRect.MidX - textWidth / 2f - 4f,
+                labelCenterX - textWidth / 2f - 4f,
                 labelBaselineY - labelFont.Size,
-                tileRect.MidX + textWidth / 2f + 4f,
+                labelCenterX + textWidth / 2f + 4f,
                 labelBaselineY + 4f);
 
             var labelColors = ResolveContrast(backgroundSnapshot, labelSampleRect, hasCover);
             DrawTextWithShadow(
                 canvas,
                 statusLabel,
-                tileRect.MidX,
+                labelCenterX,
                 labelBaselineY,
                 SKTextAlign.Center,
                 labelFont,
